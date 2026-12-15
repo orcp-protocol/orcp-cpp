@@ -135,7 +135,15 @@ public:
     void disable();
 
     /// `PRESET` — e.g. `"SLOW"`, `"NORMAL"`, `"FAST"`.
-    void preset(const std::string& name);
+    ///
+    /// Returns what the controller declared for that preset. ⚠️ Read
+    /// `hb_required` from the response rather than inferring it from the name:
+    /// §9 makes heartbeat monitoring an independent feature that a preset MAY
+    /// require, and the controller declares it per preset. A host that assumes
+    /// "NORMAL means heartbeat" sends one where it is not needed and, worse,
+    /// sends none to a preset that does need one — which cuts the motors
+    /// mid-drive.
+    PresetResponse preset(const std::string& name);
 
     // ── Heartbeat ────────────────────────────────────────────────────
 

@@ -22,6 +22,8 @@ const std::set<std::string> kStatusKnown = {
     // not implement them, which is why the models default to nullopt.
     "coast", "hold"};
 
+const std::set<std::string> kPresetKnown = {
+    "name", "timeout_ms", "enable_required", "hb_required", "duty_limit", "lim"};
 const std::set<std::string> kStreamKnown = {
     "tl", "tr", "vl", "vr", "dl", "dr", "vbat", "battery",
     // Standard as of ORCP v1.2 §4. Optional: a controller with
@@ -186,6 +188,28 @@ InfoResponse parse_info(const std::string& line) {
     r.vendor = lookup(kv, "vendor");
     r.model = lookup(kv, "model");
     r.extra = extra_from(kv, kInfoKnown);
+    return r;
+}
+
+PresetResponse parse_preset(const std::string& line) {
+    const auto parts = split_n(trim(line), 3);
+    const KeyValues kv = parts.size() > 2 ? parse_kv(parts[2]) : KeyValues{};
+
+    PresetResponse r;
+    r.name = lookup(kv, "name").value_or("");
+    if (const auto t = parse_int(lookup(kv, "timeout_ms"))) {
+        r.timeout_ms = static_cast<int>(*t);
+    }
+    r.enable_required = parse_bool(lookup(kv, "enable_required"));
+    r.hb_required = parse_bool(lookup(kv, "hb_required"));
+    // §4 shows this as duty_limit on PRESET and lim on STATUS; accept either
+    // rather than silently reporting no limit because of the spelling.
+    if (const auto d = lookup(kv, "duty_limit")) {
+        r.duty_limit = parse_double(d);
+    } else if (const auto l = lookup(kv, "lim")) {
+        r.duty_limit = parse_double(l);
+    }
+    r.extra = extra_from(kv, kPresetKnown);
     return r;
 }
 

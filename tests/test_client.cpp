@@ -3,8 +3,12 @@
 // The concurrency here is the point: a reader thread, a stream dispatch thread
 // and a heartbeat thread all touching one client. Most of these cases exist
 // because the equivalent went wrong on real hardware in orcp-python.
+// ⚠️ <cmath> for std::nan. libc++ on macOS pulls it in transitively through
+// another header, so omitting it builds there and fails on libstdc++ — which
+// is what the ROS 2 image uses.
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -508,6 +512,46 @@ TEST(commands_fail_cleanly_after_close) {
     Rig r(0.1);
     r.client->close();
     CHECK_THROWS(ConnectionError, r.client->ping());
+}
+
+// ── PRESET returns what the controller declared ──────────────────────────
+
+TEST(preset_returns_the_controllers_heartbeat_requirement) {
+    Rig r;
+    r.mock->queue_response(
+        "OK PRESET name=NORMAL timeout_ms=250 enable_required=1 hb_required=1 duty_limit=0.900");
+    const auto pr = r.client->preset("NORMAL");
+    CHECK_EQ(pr.name, std::string("NORMAL"));
+    CHECK(pr.needs_heartbeat());
+    CHECK(pr.duty_limit.has_value() && *pr.duty_limit == 0.9);
+    CHECK_EQ(r.mock->sent().at(0), std::string("PRESET NORMAL"));
+}
+
+TEST(preset_reports_when_no_heartbeat_is_needed) {
+    Rig r;
+    r.mock->queue_response(
+        "OK PRESET name=SLOW timeout_ms=0 enable_required=0 hb_required=0 duty_limit=0.300");
+    const auto pr = r.client->preset("SLOW");
+    CHECK(!pr.needs_heartbeat());
+    CHECK(!pr.needs_heartbeat_or_unknown());
+}
+
+TEST(preset_still_throws_when_the_controller_rejects_it) {
+    Rig r;
+    r.mock->queue_response("ERR code=BAD_ARG msg=\"unknown preset\"");
+    CHECK_THROWS(CommandError, r.client->preset("NONSENSE"));
+}
+
+TEST(an_undeclared_heartbeat_requirement_errs_toward_sending_one) {
+    // ⚠️ A controller that omits hb_required has not said "no". The expensive
+    // mistake is the silent one — no heartbeat where the controller wanted it
+    // stops the robot — so silence reads as "send it".
+    Rig r;
+    r.mock->queue_response("OK PRESET name=SLOW");
+    const auto pr = r.client->preset("SLOW");
+    CHECK(!pr.hb_required.has_value());
+    CHECK(!pr.needs_heartbeat());
+    CHECK(pr.needs_heartbeat_or_unknown());
 }
 
 int main() { return check::run_all(); }

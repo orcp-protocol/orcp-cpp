@@ -295,4 +295,62 @@ TEST(get_all_returns_every_pair) {
     CHECK_EQ(parse_double(lookup(kv, "pid.kp")), 0.05);
 }
 
+// ── PRESET ───────────────────────────────────────────────────────────────
+
+TEST(preset_reports_what_the_controller_declared) {
+    const auto r = parse_preset(
+        "OK PRESET name=NORMAL timeout_ms=250 enable_required=1 hb_required=1 duty_limit=1.000");
+    CHECK_EQ(r.name, std::string("NORMAL"));
+    CHECK(r.timeout_ms.has_value() && *r.timeout_ms == 250);
+    CHECK(r.enable_required.has_value() && *r.enable_required);
+    CHECK(r.hb_required.has_value() && *r.hb_required);
+    CHECK(r.duty_limit.has_value() && *r.duty_limit == 1.0);
+    CHECK(r.needs_heartbeat());
+}
+
+TEST(a_preset_that_needs_no_heartbeat_says_so) {
+    // ⚠️ A Level 1 FULL preset reports hb_required=0 (§9). Inferring "full
+    // preset, therefore heartbeat" would send traffic the controller ignores —
+    // and inferring it the other way round is what stops a robot.
+    const auto r = parse_preset(
+        "OK PRESET name=NORMAL timeout_ms=0 enable_required=1 hb_required=0 duty_limit=1.000");
+    CHECK(r.hb_required.has_value() && !*r.hb_required);
+    CHECK(!r.needs_heartbeat());
+    CHECK(!r.needs_heartbeat_or_unknown());
+}
+
+TEST(an_undeclared_heartbeat_requirement_is_absent_not_false) {
+    // ⚠️ The distinction that matters: a controller that said nothing is not a
+    // controller that said no.
+    const auto r = parse_preset("OK PRESET name=SLOW");
+    CHECK_EQ(r.name, std::string("SLOW"));
+    CHECK(!r.hb_required.has_value());
+    CHECK(!r.needs_heartbeat());
+    CHECK(r.needs_heartbeat_or_unknown());
+}
+
+TEST(preset_accepts_a_vendor_preset_name) {
+    const auto r = parse_preset("OK PRESET name=ACME_CREEP hb_required=1");
+    CHECK_EQ(r.name, std::string("ACME_CREEP"));
+    // A vendor preset may require a heartbeat too.
+    CHECK(r.needs_heartbeat());
+}
+
+TEST(preset_keeps_unmodelled_fields) {
+    const auto r = parse_preset("OK PRESET name=NORMAL hb_required=1 accel_limit=2.500");
+    CHECK_EQ(r.extra.at("accel_limit"), std::string("2.500"));
+}
+
+TEST(preset_reads_the_duty_limit_under_either_spelling) {
+    // §4 writes it duty_limit on PRESET and lim on STATUS.
+    CHECK_EQ(*parse_preset("OK PRESET name=SLOW duty_limit=0.300").duty_limit, 0.3);
+    CHECK_EQ(*parse_preset("OK PRESET name=SLOW lim=0.300").duty_limit, 0.3);
+}
+
+TEST(preset_tolerates_the_decimal_form_for_integer_fields) {
+    // ⚠️ §2.3 again: a controller may render timeout_ms as 250.000000.
+    const auto r = parse_preset("OK PRESET name=NORMAL timeout_ms=250.000000 hb_required=1");
+    CHECK(r.timeout_ms.has_value() && *r.timeout_ms == 250);
+}
+
 int main() { return check::run_all(); }

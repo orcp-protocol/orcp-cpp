@@ -467,8 +467,10 @@ void Client::enable() { check_ok(send_command("ENABLE ON", "ENABLE"), "ENABLE");
 
 void Client::disable() { check_ok(send_command("ENABLE OFF", "ENABLE"), "ENABLE"); }
 
-void Client::preset(const std::string& name) {
-    check_ok(send_command("PRESET " + name, "PRESET"), "PRESET");
+PresetResponse Client::preset(const std::string& name) {
+    const std::string reply = send_command("PRESET " + name, "PRESET");
+    check_ok(reply, "PRESET");
+    return parse_preset(reply);
 }
 
 // ── Heartbeat ────────────────────────────────────────────────────────────

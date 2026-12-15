@@ -70,6 +70,41 @@ struct StatusResponse {
     bool hold_broken() const { return hold.has_value() && *hold == 2; }
 };
 
+/// Response to PRESET (ORCP v1.2 §4).
+///
+/// ⚠️ `hb_required` is the field worth having, and the reason this type exists
+/// at all. §9 makes heartbeat monitoring an independent safety feature that a
+/// preset MAY require, and the controller "declares this per preset via the
+/// `hb_required` field rather than it being implied by the preset being full".
+/// Guessing from the preset NAME gets this wrong in both directions: a Level 1
+/// full preset reports `hb_required=0` and needs none, while a vendor preset
+/// may require one under any name. Guessing wrong in the second direction cuts
+/// the motors mid-drive.
+struct PresetResponse {
+    std::string name;
+    std::optional<int> timeout_ms;        ///< command timeout for this preset
+    std::optional<bool> enable_required;  ///< whether ENABLE is needed first
+    std::optional<bool> hb_required;      ///< whether a heartbeat is required
+    std::optional<double> duty_limit;     ///< lim= for this preset
+    Extra extra;
+
+    /// True only when the controller explicitly said a heartbeat is required.
+    ///
+    /// ⚠️ nullopt means the controller did not declare the field, which is not
+    /// the same as declaring 0. Use needs_heartbeat_or_unknown() where the safe
+    /// reading of silence is to send one anyway.
+    bool needs_heartbeat() const { return hb_required.has_value() && *hb_required; }
+
+    /// True when a heartbeat is required OR the controller did not say.
+    ///
+    /// 📋 Sending an unnecessary heartbeat costs a few bytes per interval;
+    /// failing to send a required one stops the robot. Where the cost of being
+    /// wrong is that lopsided, silence should be read as the expensive answer.
+    bool needs_heartbeat_or_unknown() const {
+        return !hb_required.has_value() || *hb_required;
+    }
+};
+
 /// Telemetry from a `! STREAM` push message (ORCP v1.2 §4, §6.1).
 struct StreamData {
     double target_l = 0.0;                ///< tl=

@@ -49,6 +49,9 @@ InfoResponse parse_info(const std::string& line);
 /// Parse `OK STATUS …`. Call check_ok() first.
 StatusResponse parse_status(const std::string& line);
 
+/// Parse an `OK PRESET …` response.
+PresetResponse parse_preset(const std::string& line);
+
 /// Parse `OK CAPS cmd=A,B,C` into the command names (ORCP v1.2 §4).
 ///
 /// An absent or empty `cmd=` yields an empty vector rather than one empty
