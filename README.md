@@ -125,8 +125,43 @@ Targeting the surface a `ros2_control` hardware interface needs, and no more:
 | Models | `orcp/models.hpp` | done |
 | Exceptions | `orcp/exceptions.hpp` | done |
 | Parser | `orcp/parser.hpp` | done, 28 test cases |
-| Transport | `orcp/transport.hpp` | not started — POSIX `termios` + BSD sockets, plus a mock |
+| Transport | `orcp/transport.hpp` | done, 25 test cases |
 | Client | `orcp/client.hpp` | not started — reader thread, push callbacks, heartbeat |
+
+## Transport
+
+`SerialTransport` takes either a device path (`/dev/tty.usbmodem1234`) or
+`socket://host:port` — the same two forms `orcp-python` accepts, so a port
+string copied from one library's configuration works in the other. On POSIX both
+reduce to a file descriptor, so they share one read path and need no
+third-party library.
+
+```cpp
+orcp::SerialTransport t("socket://192.168.4.1:3333");
+t.connect();
+t.send("PING");
+std::string reply = t.readline(2.0);     // one COMPLETE line, or TimeoutError
+```
+
+⚠️ **`readline` buffers, and that is a correctness requirement rather than an
+optimisation.** The obvious implementation returns whatever bytes have arrived
+when the timeout expires — including half a line. A reader thread polling at a
+short interval while the device streams telemetry then splits a push mid-line,
+and the tail does not begin with `!`, so it is taken for a command response and
+handed to whichever command is waiting. `orcp-python` hit this against the
+simulator as `Unexpected response: 'ttery=94% t=15764 el=0 er=0'`.
+
+Buffering makes a timeout mean "no complete line yet", which is what callers
+already assume. Measured against the simulator at 50 Hz with 20 ms polls over
+eight seconds: the naive reader produced a fragment in ~400 frames, this one
+produced none. One in four hundred is why the bug survives light testing and
+why it gets worse with latency — worst over WiFi, on a real robot, under load.
+
+`MockTransport` is the in-memory counterpart that makes the client testable
+without hardware. It withholds a queued `OK`/`ERR` until a command has actually
+been sent, because a real device does not answer before it is asked; pushes and
+line noise are delivered immediately, since those genuinely do arrive
+unsolicited.
 
 ## Testing
 
@@ -136,6 +171,13 @@ wrong: a frame with no `el`/`er`, a six-decimal integer, a quoted `msg=` with
 spaces and parentheses, and a synthesised 32-bit wrap. Field order differs
 between the two sources — MC1 leads with `t=`, the simulator trails with it —
 which is itself worth testing.
+
+`tests/test_transport.cpp` drives a real loopback TCP server rather than a fake,
+because the failures this layer exists to prevent are all about what the kernel
+hands back: a line split across two reads, a timeout firing with a partial line
+buffered, EOF arriving as a timeout. A mocked `read()` would be testing the
+mock. The suite has also been run end to end against `orcp-sim` over a PTY,
+which is what exercises the `termios` path.
 
 The harness in `tests/check.hpp` is about sixty lines and has no dependencies,
 so running the tests needs nothing beyond a compiler.

@@ -15,8 +15,17 @@ option(ORCP_BUILD_TESTS "Build the orcp-cpp test suite" ON)
 
 add_library(orcp
     src/parser.cpp
+    src/transport.cpp
 )
 add_library(orcp::orcp ALIAS orcp)
+
+# ⚠️ PUBLIC, and required even though the library spawns no threads yet: on
+# Linux std::this_thread and the client layer's reader thread need -pthread at
+# link time, and a consumer linking orcp::orcp must inherit it. macOS needs
+# nothing, which is exactly why omitting this builds fine here and fails in the
+# ROS 2 image.
+find_package(Threads REQUIRED)
+target_link_libraries(orcp PUBLIC Threads::Threads)
 
 target_include_directories(orcp PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -31,11 +40,14 @@ target_compile_options(orcp PRIVATE
 
 if(ORCP_BUILD_TESTS)
     enable_testing()
-    add_executable(test_parser tests/test_parser.cpp)
-    target_link_libraries(test_parser PRIVATE orcp)
-    target_include_directories(test_parser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_options(test_parser PRIVATE -Wall -Wextra -Wpedantic)
-    add_test(NAME parser COMMAND test_parser)
+    foreach(suite parser transport)
+        add_executable(test_${suite} tests/test_${suite}.cpp)
+        target_link_libraries(test_${suite} PRIVATE orcp)
+        target_include_directories(test_${suite} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        target_compile_options(test_${suite} PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(NAME ${suite} COMMAND test_${suite})
+    endforeach()
+
 endif()
 
 include(GNUInstallDirs)
