@@ -16,6 +16,7 @@ option(ORCP_BUILD_TESTS "Build the orcp-cpp test suite" ON)
 add_library(orcp
     src/parser.cpp
     src/transport.cpp
+    src/client.cpp
 )
 add_library(orcp::orcp ALIAS orcp)
 
@@ -40,7 +41,7 @@ target_compile_options(orcp PRIVATE
 
 if(ORCP_BUILD_TESTS)
     enable_testing()
-    foreach(suite parser transport)
+    foreach(suite parser transport client)
         add_executable(test_${suite} tests/test_${suite}.cpp)
         target_link_libraries(test_${suite} PRIVATE orcp)
         target_include_directories(test_${suite} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -58,4 +59,22 @@ install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT orcpTargets
         FILE orcpTargets.cmake
         NAMESPACE orcp::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/orcp)
+
+# ⚠️ orcpTargets.cmake alone is NOT enough: find_package(orcp) looks for
+# orcpConfig.cmake and fails without it, however complete the targets file is.
+# Installing only the targets produced a package that installed cleanly and
+# could not be consumed at all.
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/orcpConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/orcpConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/orcp)
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/orcpConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion)
+install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/orcpConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/orcpConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/orcp)

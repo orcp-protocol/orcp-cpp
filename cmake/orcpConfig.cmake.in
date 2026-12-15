@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+# ⚠️ Threads is linked PUBLIC, so a consumer inherits the dependency and must be
+# able to resolve it. Without this, find_package(orcp) succeeds and the
+# consumer's link then fails on Linux with undefined pthread symbols — and
+# succeeds on macOS, so the breakage only shows up in the ROS 2 image.
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/orcpTargets.cmake")
+
+check_required_components(orcp)

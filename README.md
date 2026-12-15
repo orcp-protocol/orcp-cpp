@@ -3,8 +3,8 @@
 A C++17 client library for the [Open Robot Control Protocol](https://github.com/orcp-protocol/orcp)
 (ORCP v1.2). No third-party dependencies, no ROS dependency, plain CMake.
 
-**Status: pre-release.** The parser layer is implemented and tested; the
-transport and client layers are not yet written. See [Scope](#scope).
+**Status: pre-release.** Parser, transport and client are implemented and
+tested. See [Scope](#scope).
 
 ## Why this exists
 
@@ -26,12 +26,21 @@ cmake --build build
 Requires CMake 3.16+ and a C++17 compiler. The library builds warning-clean under
 `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`.
 
-To use it from another CMake project:
+To install it and use it from another CMake project:
+
+```sh
+cmake -B build -DORCP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/your/prefix
+cmake --build build --target install
+```
 
 ```cmake
 find_package(orcp REQUIRED)
 target_link_libraries(my_target PRIVATE orcp::orcp)
 ```
+
+`Threads` is linked `PUBLIC` and re-found by the package config, so a consumer
+inherits `-pthread` without asking. macOS needs nothing there, which is exactly
+why leaving it out builds locally and fails in the ROS 2 image.
 
 ## The parser
 
@@ -117,8 +126,13 @@ decimal-form integer as absent (fixed in 0.3.1), and `orcp-sim` 0.4.0 emitted
 ## Scope
 
 Targeting the surface a `ros2_control` hardware interface needs, and no more:
-`PING`, `INFO`, `STATUS`, `CMD_VEL`, `WHEEL`, `STOP`, `ENABLE`, `PRESET`,
-`STREAM`, `GET`/`SET`, and heartbeat.
+`PING`, `INFO`, `STATUS`, `CAPS`, `CMD_VEL`, `WHEEL`, `STOP` (with position
+hold), `ENABLE`, `PRESET`, `STREAM`, `GET`/`SET`, and heartbeat.
+
+Not implemented: `SAVE`/`LOAD`/`DEFAULTS`, and the vendor commands `ENC`,
+`SERIAL` and `BOOTLOADER`. A hardware interface needs none of them, and `ENC` is
+request/response — polling it every control cycle is the thing `el`/`er` exist to
+avoid.
 
 | Layer | Header | Status |
 |---|---|---|
@@ -126,7 +140,7 @@ Targeting the surface a `ros2_control` hardware interface needs, and no more:
 | Exceptions | `orcp/exceptions.hpp` | done |
 | Parser | `orcp/parser.hpp` | done, 28 test cases |
 | Transport | `orcp/transport.hpp` | done, 25 test cases |
-| Client | `orcp/client.hpp` | not started — reader thread, push callbacks, heartbeat |
+| Client | `orcp/client.hpp` | done, 37 test cases |
 
 ## Transport
 
@@ -163,6 +177,81 @@ been sent, because a real device does not answer before it is asked; pushes and
 line noise are delivered immediately, since those genuinely do arrive
 unsolicited.
 
+## Client
+
+```cpp
+#include <orcp/client.hpp>
+
+orcp::Client robot("/dev/tty.usbmodem1234");   // or socket://192.168.4.1:3333
+robot.connect();
+robot.preset("NORMAL");
+robot.enable();
+robot.start_heartbeat();
+robot.cmd_vel(0.5, 0.0);
+```
+
+The destructor stops the heartbeat, joins every thread and closes the link, so
+scope exit is the C++ equivalent of Python's `with`. `connect()` is separate from
+construction because a constructor that opens a device can only report failure
+by throwing from a half-built object — and a hardware interface wants to
+construct in `on_init` and open in `on_configure`, which `ros2_control` keeps
+apart for that reason.
+
+### Reading telemetry
+
+Two ways, for two different consumers:
+
+```cpp
+robot.stream_on(50);
+
+auto frame = robot.last_stream();              // newest frame — for a control loop
+robot.on_stream([](const orcp::StreamData& d) { /* … */ });   // every frame
+```
+
+`last_stream()` is what a `ros2_control` `read()` wants: it runs at control rate
+and needs the latest state, not a backlog. Callbacks run on a dedicated dispatch
+thread so a slow consumer delays telemetry rather than the whole link, and the
+queue behind them is bounded — past 64 frames the **oldest** are dropped and
+counted in `dropped_frames()`. Discarding the arriving frame to preserve a stale
+one would be backwards, and an unbounded queue behind a slow callback is a
+memory leak with extra steps.
+
+⚠️ `on_warn` and `on_fault` run on the **reader** thread. Keep them quick.
+
+### Why a reply cannot go to the wrong command
+
+A background reader thread owns every read, and classifies each line: a push
+goes to the callbacks, `OK HB` is discarded silently (the heartbeat is fire and
+forget, so its ACK has no waiter), `OK`/`ERR` goes to the waiting command, and
+anything else is **dropped and counted** in `dropped_lines()`.
+
+That last case is not defensive padding. Every response begins `OK` or `ERR`, so
+anything else is noise or a fragment, and handing it to a waiting command turns
+someone else's garbage into that command's failure. The usual source is
+connecting to a device that is already streaming, where the first read starts
+part-way through a line — in `orcp-python` that landed on whichever command ran
+first and was reproduced five times in six.
+
+A command also discards anything queued before it writes, and then accepts only
+a reply whose echoed command keyword matches — plus, for `GET`, one carrying the
+key it asked for. The discard alone is not enough: a stale reply can still be
+inside the transport when it runs, and arrive between the write and the wait.
+Matching is what makes one slow round trip survivable rather than permanently
+desynchronising.
+
+⚠️ One case remains undecidable: an `ERR` echoes no command keyword (§2.6), only
+`code=` and `msg=`, so a late `ERR` still goes to whoever is waiting. That is the
+protocol's shape, not a choice here.
+
+### Heartbeat
+
+`start_heartbeat()` sends `HB` on its own thread, writing straight to the
+transport without taking the command lock — a command waiting for its response
+is exactly when the controller's heartbeat window is most likely to expire and
+cut the motors. Write atomicity comes from the transport, which locks
+internally. `stop_heartbeat()` wakes the thread rather than waiting out the
+interval.
+
 ## Testing
 
 `tests/test_parser.cpp` runs against lines captured from a real MC1 controller
@@ -178,6 +267,14 @@ hands back: a line split across two reads, a timeout firing with a partial line
 buffered, EOF arriving as a timeout. A mocked `read()` would be testing the
 mock. The suite has also been run end to end against `orcp-sim` over a PTY,
 which is what exercises the `termios` path.
+
+`tests/test_client.cpp` drives the client through `MockTransport`, whose
+withholding of unsolicited replies lets the awkward orderings be reproduced
+deterministically — a late reply arriving after its command timed out, a push
+landing mid-command, a reply belonging to a different command. The client has
+also been run against `orcp-sim` with a 20 Hz heartbeat and 50 Hz telemetry while
+polling `STATUS` and `GET` concurrently, which is the arrangement that produced
+mis-delivered responses in `orcp-python`.
 
 The harness in `tests/check.hpp` is about sixty lines and has no dependencies,
 so running the tests needs nothing beyond a compiler.
