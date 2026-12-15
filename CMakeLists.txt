@@ -33,6 +33,20 @@ target_include_directories(orcp PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 
+# ⚠️ Position-independent code, although this is a STATIC library.
+#
+# The first consumer is a pluginlib plugin, and every pluginlib plugin is a
+# shared object. Linking a non-PIC static archive into a shared library fails
+# outright on aarch64 and x86-64 Linux — "relocation ... can not be used when
+# making a shared object; recompile with -fPIC" — so without this the library
+# cannot be used for the job it was written for.
+#
+# ⚠️ Nothing on macOS catches this: Mach-O builds everything position
+# independent, so the omission is invisible until the ROS 2 image links it.
+# Linking into an EXECUTABLE works either way, so a consumer test that builds
+# a program rather than a shared library does not catch it either.
+set_target_properties(orcp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # No third-party dependencies, by design: the transport layer is POSIX termios
 # and BSD sockets, so a consumer inherits nothing it did not ask for.
 target_compile_options(orcp PRIVATE
