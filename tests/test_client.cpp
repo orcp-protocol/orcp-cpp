@@ -128,6 +128,56 @@ TEST(motion_commands_match_the_python_wire_format) {
     CHECK_EQ(r.mock->sent().at(2), std::string("WHEEL l=0.5000 r=0.5000 mode=DUTY"));
 }
 
+TEST(wheel_async_sends_the_same_bytes_without_waiting) {
+    // The wire format must be identical to the blocking form, or a device log
+    // stops being comparable between the two paths.
+    Rig r;
+    r.client->wheel_async(1.5, -1.5);
+    CHECK_EQ(r.mock->sent().at(0), std::string("WHEEL l=1.5000 r=-1.5000"));
+
+    // ⚠️ The point of the call: it returns with NO reply queued. The blocking
+    // form would have thrown TimeoutError here.
+    r.client->wheel_async(0.5, 0.5, "DUTY");
+    CHECK_EQ(r.mock->sent().at(1), std::string("WHEEL l=0.5000 r=0.5000 mode=DUTY"));
+}
+
+TEST(drain_async_replies_reports_a_rejection_one_cycle_late) {
+    Rig r;
+
+    // Nothing outstanding: no errors, nothing to report.
+    std::string first = "untouched";
+    CHECK_EQ(r.client->drain_async_replies(&first), std::size_t(0));
+    CHECK_EQ(first, std::string("untouched"));
+
+    // ⚠️ queue_response only makes the line available; the reader thread still
+    // has to pick it up. The blocking tests never see this because the command
+    // itself waits for the reply, so an async test must wait explicitly or it
+    // races the reader and reports nothing outstanding.
+    const auto settle = [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    };
+
+    // An accepted command leaves an OK behind, which is not an error.
+    r.client->wheel_async(1.0, 1.0);
+    r.mock->queue_response("OK WHEEL l=1.0 r=1.0");
+    settle();
+    CHECK_EQ(r.client->drain_async_replies(&first), std::size_t(0));
+    CHECK_EQ(first, std::string("untouched"));
+
+    // A rejected one is reported, with the reply itself.
+    r.client->wheel_async(99.0, 99.0);
+    r.mock->queue_response("ERR code=BAD_ARG msg=out of range");
+    settle();
+    CHECK_EQ(r.client->drain_async_replies(&first), std::size_t(1));
+    CHECK_EQ(first, std::string("ERR code=BAD_ARG msg=out of range"));
+
+    // ⚠️ Draining must EMPTY the queue, or one rejection would be re-reported
+    // every cycle for the rest of the run.
+    std::string again = "untouched";
+    CHECK_EQ(r.client->drain_async_replies(&again), std::size_t(0));
+    CHECK_EQ(again, std::string("untouched"));
+}
+
 TEST(set_sends_an_integral_value_without_a_decimal_point) {
     // ⚠️ §2.2 forbids a host from sending `1996.0` for an int-typed field, and
     // MC1 answers ERR BAD_ARG "value must be numeric". Since GET renders every

@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(orcp
-        VERSION 0.1.0
+        # 0.2.0: added wheel_async() and drain_async_replies(), which
+        # orcp_ros2_control now requires. Additive, so semver says minor -- and
+        # the version matters here because a consumer built against an older
+        # install fails with "no member named 'wheel_async'" rather than
+        # anything that names the real problem.
+        VERSION 0.2.0
         DESCRIPTION "C++ client library for the Open Robot Control Protocol (ORCP)"
         LANGUAGES CXX)
 

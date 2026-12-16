@@ -112,6 +112,39 @@ public:
     /// Releases any active position hold.
     void wheel(double left, double right, const std::string& mode = "");
 
+    /// `WHEEL`, sent WITHOUT waiting for the acknowledgement.
+    ///
+    /// For callers on a real-time path, where blocking for a round trip is not
+    /// an option. A `ros2_control` `write()` has the whole control period to
+    /// finish in, and at 115200 baud a `! STREAM` frame of ~120 characters
+    /// occupies the link for 10.4 ms on its own; a command issued mid-frame
+    /// waits out the remainder before its reply can even begin. Measured on
+    /// hardware at 50 Hz: `write()` took 21-23 ms against a 20 ms budget, with
+    /// read at 40-52 us and update at 77-907 us, so the entire cost was this
+    /// wait. Blocking on a round trip inside a control loop sharing a
+    /// half-saturated link cannot meet a deadline, whatever the code does.
+    ///
+    /// ⚠️ **The acknowledgement is not discarded, it is deferred.** Call
+    /// drain_async_replies() once a cycle to collect it; a rejected command is
+    /// then reported one cycle late rather than not at all. A caller that never
+    /// drains will have the replies cleared by the next synchronous command,
+    /// counted in dropped_lines().
+    ///
+    /// ⚠️ Unlike wheel(), this takes only the transport lock, not the command
+    /// lock, so it does not queue behind a synchronous command waiting for its
+    /// own reply — including the heartbeat, which blocks for a full round trip
+    /// every beat and would otherwise stall the control loop under any preset
+    /// that requires one.
+    void wheel_async(double left, double right, const std::string& mode = "");
+
+    /// Collect replies left behind by wheel_async().
+    ///
+    /// Returns the number of `ERR` replies seen, and writes the first of them
+    /// to `first_error` when one is given. Takes no lock on the transport and
+    /// performs no I/O, so it is safe on a real-time path. Call it once per
+    /// cycle, or the deque grows until the next synchronous command clears it.
+    std::size_t drain_async_replies(std::string* first_error = nullptr);
+
     /// `STOP`. Never throws for the plain form — this is what you call in a
     /// failure path, so it must not fail there.
     void stop(const std::string& mode = "");
@@ -261,6 +294,12 @@ private:
     /// Serialises a whole command cycle (discard stale, write, await reply) so
     /// two callers cannot interleave and collect each other's answers.
     std::mutex cmd_mutex_;
+
+    /// Serialises the WRITE alone, so that a line is never interleaved with
+    /// another thread's line. Held for microseconds, unlike cmd_mutex_, which
+    /// is held for a whole round trip. wheel_async() takes only this one, which
+    /// is what keeps it off the round-trip path.
+    std::mutex tx_mutex_;
 
     mutable std::mutex rx_mutex_;
     std::condition_variable rx_cv_;

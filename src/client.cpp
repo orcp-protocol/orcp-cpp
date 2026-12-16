@@ -335,7 +335,10 @@ std::string Client::send_command(const std::string& command,
         }
     }
 
-    transport_->send(command);
+    {
+        std::lock_guard<std::mutex> tx_lock(tx_mutex_);
+        transport_->send(command);
+    }
 
     // ⚠️ Discarding the queue above is necessary but NOT sufficient: a stale
     // reply may still be inside the TRANSPORT when the discard runs, and
@@ -424,6 +427,40 @@ void Client::wheel(double left, double right, const std::string& mode) {
     std::string cmd = "WHEEL l=" + fmt_fixed4(left) + " r=" + fmt_fixed4(right);
     if (!mode.empty()) cmd += " mode=" + mode;
     check_ok(send_command(cmd, "WHEEL"), "WHEEL");
+}
+
+void Client::wheel_async(double left, double right, const std::string& mode) {
+    std::string cmd = "WHEEL l=" + fmt_fixed4(left) + " r=" + fmt_fixed4(right);
+    if (!mode.empty()) cmd += " mode=" + mode;
+
+    // ⚠️ tx_mutex_ ONLY -- deliberately not cmd_mutex_. Taking the command
+    // lock would make this wait for any synchronous command's full round trip,
+    // which is exactly the stall being removed; the heartbeat alone would then
+    // block the control loop for ~10 ms every beat.
+    //
+    // ⚠️ The cost is that this reply is not matched to this command. A reply
+    // arriving while a synchronous command waits is discarded by that
+    // command's keyword check -- `OK WHEEL` cannot be mistaken for `OK STATUS`
+    // -- EXCEPT for `ERR`, which echoes no keyword (§2.6) and so may be handed
+    // to whoever is waiting. That ambiguity is the protocol's shape rather than
+    // a choice here, and it is confined to the windows where a synchronous
+    // command overlaps a motion command: activate, deactivate and configure.
+    std::lock_guard<std::mutex> tx_lock(tx_mutex_);
+    transport_->send(cmd);
+}
+
+std::size_t Client::drain_async_replies(std::string* first_error) {
+    std::size_t errors = 0;
+    std::lock_guard<std::mutex> lock(rx_mutex_);
+    while (!responses_.empty()) {
+        const std::string reply = std::move(responses_.front());
+        responses_.pop_front();
+        if (reply.rfind("ERR", 0) == 0) {
+            if (errors == 0 && first_error != nullptr) *first_error = reply;
+            ++errors;
+        }
+    }
+    return errors;
 }
 
 void Client::stop(const std::string& mode) {
